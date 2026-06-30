@@ -18,7 +18,7 @@ jobs:
           GH_TOKEN: ${{ secrets.ORCHESTRATOR_PAT }}
         run: |
           mkdir -p workspace/reports
-          gh run download -R iTzHuGo/juice-shop -n javascript.sarif --dir workspace/reports
+          gh run download -R iTzHuGo/juice-shop -n codeql-sast-results --dir workspace/reports
 
       # 3. Clone Repo B (The Target) into the workspace
       - name: Clone Target Repo
