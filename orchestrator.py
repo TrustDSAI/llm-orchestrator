@@ -177,6 +177,7 @@ def run_pipeline_orchestrator():
             print(f"[!] Compilation Error Encountered. Capturing compiler logging.")
             if attempt == retries:
                 print("[!] Threshold reached. Injection pipeline terminating with errors.")
+                print(build_log)
                 sys.exit(1)
             # Append build logs dynamically as feedback loops for the next iteration
             source_context += f"\n\n--- PREVIOUS FIX ATTEMPT COMPILER FAILURE LOGS ---\n{build_log}"
