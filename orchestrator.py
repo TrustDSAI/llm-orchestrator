@@ -147,9 +147,9 @@ def automated_git_push(target_file_path, cwe_id):
 def run_pipeline_orchestrator():
     # Pipeline configuration targets 
     SARIF_LOCATION = "../workspace/reports/javascript.sarif"
-    TARGET_CODE_FILE = "./target_project/src/controllers/authController.ts"
-    TARGET_LANGUAGE = "TypeScript / Express"
-    BUILD_COMMAND = "npm run build" # e.g., 'mvn compile', 'go build', 'npm run build'
+    TARGET_CODE_FILE = "../workspace/target_project/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson8.java"
+    TARGET_LANGUAGE = "Java / Spring Boot"
+    BUILD_COMMAND = "mvn clean compile -DskipTests"
 
     # Step 1: Ingest and isolate the flaw context
     cwe_id, source_context, _ = parse_sarif_vulnerability(SARIF_LOCATION, result_index=0)
