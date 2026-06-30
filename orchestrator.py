@@ -142,7 +142,7 @@ def automated_git_push(target_file_path, cwe_id):
 # --- Main Automation Loop ---
 def run_pipeline_orchestrator():
     # Pipeline configuration targets 
-    SARIF_LOCATION = "../workspace/reports/results.sarif"
+    SARIF_LOCATION = "../workspace/reports/javascript.sarif"
     TARGET_CODE_FILE = "./target_project/src/controllers/authController.ts"
     TARGET_LANGUAGE = "TypeScript / Express"
     BUILD_COMMAND = "npm run build" # e.g., 'mvn compile', 'go build', 'npm run build'
