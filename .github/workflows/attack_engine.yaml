@@ -43,7 +43,7 @@ jobs:
           ls -la workspace/reports/
           
           # 2. Change into the python script directory
-          cd orchestrator-repo
+          cd thesis-orchestrator
           
           # 3. Install requirements and run
           pip install -r requirements.txt
