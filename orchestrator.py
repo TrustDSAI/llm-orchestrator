@@ -45,7 +45,11 @@ def parse_sarif_vulnerability(sarif_path, result_index=0):
         # Read the file and capture context (+/- 15 lines of the finding)
         print(f"[+] Found vulnerability {rule_id} in file: {file_path} (Lines {start_line}-{end_line})")
         
-        with open(file_path, 'r') as code_file:
+				SOURCE_WORKSPACE_DIR = "../workspace/source_project"
+        
+				full_absolute_path = os.path.join(SOURCE_WORKSPACE_DIR, file_path)
+        
+        with open(full_absolute_path, 'r') as code_file:
             all_lines = code_file.readlines()
             
         context_start = max(0, start_line - 15)
