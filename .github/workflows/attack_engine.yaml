@@ -1,0 +1,51 @@
+name: AI Cross-Language Injection Engine
+on: 
+  workflow_dispatch: # Allows to click "Run" manually from the UI
+
+jobs:
+  execute-attack:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Checkout the Orchestrator code (Python script)
+      - name: Checkout Orchestrator
+        uses: actions/checkout@v4
+        with:
+          path: thesis-orchestrator
+
+      # 2. Download the SARIF artifact from Repo A using the GitHub API
+      - name: Download Source SARIF
+        env:
+          GH_TOKEN: ${{ secrets.ORCHESTRATOR_PAT }}
+        run: |
+          mkdir -p workspace/reports
+          gh run download -R iTzHuGo/juice-shop -n semgrep-sast-results --dir workspace/reports
+
+      # 3. Clone Repo B (The Target) into the workspace
+      - name: Clone Target Repo
+        env:
+          GH_TOKEN: ${{ secrets.ORCHESTRATOR_PAT }}
+        run: |
+          # The PAT allows us to push changes back later
+          git clone https://${GH_TOKEN}@github.com/iTzHuGo/webgoat.git workspace/target_project
+
+      # 4. Setup Python and Run the Engine
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          
+      - name: Run Injection Orchestrator
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          cd thesis-orchestrator
+          pip install -r requirements.txt
+          # The Python script will read from ../workspace/reports and mutate ../workspace/target_project
+          python orchestrator.py
+
+      # 5. Push the Mutated Code to Repo B (The script does the commit, this ensures it pushes)
+      # Note: orchestrator.py handles the git checkout -b and git commit internally
+      - name: Push Attack to Repo B
+        run: |
+          cd workspace/target_project
+          git push origin HEAD
