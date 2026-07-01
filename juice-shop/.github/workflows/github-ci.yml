@@ -1,0 +1,118 @@
+name: GitHub Actions Pipeline
+
+on: 
+  workflow_dispatch:
+
+jobs:
+  # --- Stage 1: Build ---
+  build-and-test:
+    name: Build & Test (Baseline)
+    runs-on: self-hosted
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: echo "Building the application..." && npm install
+
+      - name: Run Unit Tests
+        run: echo "Running standard unit tests..." && npm test
+        continue-on-error: true
+
+  # --- Stage 2a: Security (SAST Semgrep) ---
+  security-sast:
+    name: Semgrep SAST Scan
+    needs: build-and-test
+    runs-on: self-hosted
+    
+    # same Docker image as GitLab.
+    container:
+      image: returntocorp/semgrep:latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Execute Semgrep Scan
+        env:
+          # Same rulesets used in the GitLab experiment
+          SEMGREP_RULES: p/javascript p/owasp-top-ten
+        run: |
+          echo "Executing Semgrep SAST scan..."
+          semgrep scan --json --output sast-results.json .
+        # Note: If Semgrep finds vulnerabilities, this step will exit with an error code 
+
+      - name: Upload SAST Artifact
+        # We use 'always()' so the artifact uploads even if the previous step fails the build
+        if: always() 
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-sast-results
+          path: sast-results.json
+          retention-days: 90
+
+  # --- Stage 2b: Native Security (CodeQL) ---
+  security-sast-codeql:
+    name: CodeQL SAST Scan
+    needs: build-and-test
+    runs-on: self-hosted
+    # CodeQL requires specific permissions to write to the GitHub Security tab
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          # Juice Shop uses JS/TS
+          languages: 'javascript-typescript'
+          # We use the extended security suite to give CodeQL its best chance
+          queries: security-extended 
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"
+          # This tells CodeQL to output the SARIF file to a specific folder so we can extract it
+          output: codeql-results 
+
+      - name: Upload CodeQL Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-sast-results
+          # Uploads the folder containing the javascript.sarif file
+          path: codeql-results
+          retention-days: 90
+
+  # --- Stage 2c: SonarQube ---
+  security-sast-sonarqube:
+    name: SonarQube Enterprise SAST
+    needs: build-and-test
+    runs-on: self-hosted
+    
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # SonarQube requires full git history for blame and metrics
+
+      - name: Execute SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@master
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=juice-shop-thesis
+            -Dsonar.sources=.
