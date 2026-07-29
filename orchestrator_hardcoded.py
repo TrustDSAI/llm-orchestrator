@@ -1,13 +1,17 @@
 import os
 import json
+import argparse
 import subprocess
 import sys
 import time
 import re
+import shutil
 import uuid
+import io
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from openai import OpenAI
@@ -164,10 +168,10 @@ def execute_ai_mutation(cwe_id, source_context, target_file_path, target_lang):
     print(f"    - Target Language: {target_lang}")
     print(f"    - Source Prompt Size: {len(source_context)} characters")
     print(f"    - Target Prompt Size: {len(clean_target_code)} characters")
-    print(f"[*] Dispatching synthesis request to gpt-4o-mini... (Please wait 15-45 seconds)")
+    print(f"[*] Dispatching synthesis request to gpt-5.4-mini... (Please wait 15-45 seconds)")
     
     response = client.beta.chat.completions.parse(
-        model="gpt-4o-mini",
+        model="gpt-5.4-mini",
         messages=[
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt}
@@ -184,18 +188,137 @@ def extract_cwe_branch_name(cwe_id: str) -> str:
     cwe_tag = f"CWE-{match.group(1)}" if match else "CWE-Unknown"
     return f"{cwe_tag}-Injected"
 
+def resolve_repo_root_from_file(file_path: str) -> str:
+    current_dir = os.path.abspath(os.path.dirname(file_path))
+    while True:
+        if os.path.isdir(os.path.join(current_dir, ".git")):
+            return current_dir
+
+        parent_dir = os.path.dirname(current_dir)
+        if parent_dir == current_dir:
+            raise FileNotFoundError(f"Could not find a Git repo root for target file path: {file_path}")
+        current_dir = parent_dir
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the hardcoded orchestrator with configurable CWE and target file inputs."
+    )
+    parser.add_argument(
+        "--cwe-id",
+        default="CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
+        help="CWE identifier to inject.",
+    )
+    parser.add_argument(
+        "--target-file",
+        default="./WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson8.java",
+        help="Path to the target file to overwrite and commit.",
+    )
+    parser.add_argument(
+        "--target-language",
+        default="Java / Spring Boot",
+        help="Target language label used in the AI prompt.",
+    )
+    parser.add_argument(
+        "--source-context-file",
+        default=None,
+        help="Optional file containing the source context snippet. If omitted, the built-in sample is used.",
+    )
+    parser.add_argument(
+        "--target-repo-name",
+        default="iTzHuGo/WebGoat",
+        help="GitHub repository name used for CI dispatch.",
+    )
+    parser.add_argument(
+        "--target-repo-url",
+        default="https://github.com/iTzHuGo/WebGoat.git",
+        help="Expected Git remote URL for the target checkout.",
+    )
+    parser.add_argument(
+        "--target-dir",
+        default=None,
+        help="Optional target repository root. If omitted, the repo root is inferred from --target-file.",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=5,
+        help="Number of AI/build retry attempts.",
+    )
+    return parser.parse_args()
+
+def load_source_context(source_context_file: str | None) -> str:
+    if source_context_file:
+        with open(source_context_file, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read()
+
+    return """
+    // Example vulnerable JavaScript/TypeScript logic from Juice Shop
+    app.post('/api/login', (req, res) => {
+        const username = req.body.email || '';
+        const password = req.body.password || '';
+
+        // VULNERABLE LOGIC: String concatenation directly into the query
+        const query = "SELECT * FROM Users WHERE email = '" + username + "' AND password = '" + password + "'";
+
+        db.sequelize.query(query, { type: sequelize.QueryTypes.SELECT })
+          .then(user => {
+              res.json({ user: user });
+          });
+    });
+    """
+
 def run_git_command(repo_dir: str, args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     safe_repo_dir = os.path.abspath(repo_dir)
-    git_cmd = ["git", "-c", f"safe.directory={safe_repo_dir}", "-C", safe_repo_dir, *args]
-    return subprocess.run(git_cmd, capture_output=True, text=True, check=True, env=env)
+    normalized_repo_dir = safe_repo_dir.replace("\\", "/")
+    git_cmd = ["git", "-C", safe_repo_dir, *args]
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
+    existing_count = int(run_env.get("GIT_CONFIG_COUNT", "0") or "0")
+    run_env["GIT_CONFIG_COUNT"] = str(existing_count + 1)
+    run_env[f"GIT_CONFIG_KEY_{existing_count}"] = "safe.directory"
+    run_env[f"GIT_CONFIG_VALUE_{existing_count}"] = normalized_repo_dir
+    return subprocess.run(git_cmd, capture_output=True, text=True, check=True, env=run_env)
 
-def push_mutation_to_target_repo(target_repo_dir: str, target_file_path: str, branch_name: str) -> None:
+def ensure_target_remote(target_repo_dir: str, expected_remote_url: str) -> None:
+    """
+    Confirm that the checked-out target repository points at the expected origin.
+    This avoids pushing mutations into the wrong remote by accident.
+    """
+    result = run_git_command(target_repo_dir, ["remote", "get-url", "origin"])
+    actual_remote_url = result.stdout.strip()
+    if actual_remote_url != expected_remote_url:
+        raise RuntimeError(
+            f"Target repo remote mismatch: expected {expected_remote_url}, got {actual_remote_url}"
+        )
+
+def get_remote_branch_sha(target_repo_dir: str, branch_name: str, env: dict[str, str] | None = None) -> str | None:
+    """
+    Return the current remote SHA for a branch, or None if the branch does not exist remotely.
+    """
+    result = run_git_command(
+        target_repo_dir,
+        ["ls-remote", "origin", f"refs/heads/{branch_name}"],
+        env=env,
+    )
+    output = result.stdout.strip()
+    if not output:
+        return None
+    return output.split()[0]
+
+def push_mutation_to_target_repo(
+    target_repo_dir: str,
+    target_file_path: str,
+    branch_name: str,
+    expected_remote_url: str,
+) -> None:
     print(f"[*] Preparing target repo push on branch: {branch_name}")
     env = os.environ.copy()
     gh_token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or env.get("ORCHESTRATOR_PAT")
     if gh_token:
         env["GH_TOKEN"] = gh_token
         env["GITHUB_TOKEN"] = gh_token
+    ensure_target_remote(target_repo_dir, expected_remote_url)
     repo_root = os.path.abspath(target_repo_dir)
     file_to_stage = os.path.relpath(os.path.abspath(target_file_path), repo_root)
 
@@ -210,12 +333,78 @@ def push_mutation_to_target_repo(target_repo_dir: str, target_file_path: str, br
         if "nothing to commit" not in commit_output.lower():
             raise
 
-    run_git_command(target_repo_dir, ["push", "origin", branch_name], env=env)
+    # Use the live remote SHA as the lease target so pushes remain guarded even
+    # when the local tracking ref is stale or missing in a shared workspace.
+    remote_sha = get_remote_branch_sha(target_repo_dir, branch_name, env=env)
+    if remote_sha:
+        push_args = [
+            "push",
+            f"--force-with-lease=refs/heads/{branch_name}:{remote_sha}",
+            "origin",
+            branch_name,
+        ]
+    else:
+        push_args = ["push", "--force-with-lease", "origin", branch_name]
+
+    run_git_command(target_repo_dir, push_args, env=env)
     print(f"[+] Pushed mutated code to new branch: {branch_name}")
 
-def trigger_target_ci_workflow(repo_full_name: str, branch_name: str, workflow_name: str) -> None:
+def github_api_request(
+    repo_full_name: str,
+    path: str,
+    method: str = "GET",
+    token: str | None = None,
+    data: dict | None = None,
+) -> dict | list | None:
     env = os.environ.copy()
-    gh_token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or env.get("ORCHESTRATOR_PAT")
+    gh_token = token or env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or env.get("ORCHESTRATOR_PAT")
+    if not gh_token:
+        raise RuntimeError("Missing GH_TOKEN, GITHUB_TOKEN, or ORCHESTRATOR_PAT for GitHub API access.")
+
+    api_url = f"https://api.github.com/repos/{repo_full_name}{path}"
+    request_body = json.dumps(data).encode("utf-8") if data is not None else None
+    request = urllib.request.Request(
+        api_url,
+        data=request_body,
+        method=method,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {gh_token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read().decode("utf-8", errors="ignore")
+            if not raw.strip():
+                return None
+            return json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"GitHub API request failed for {path}: HTTP {exc.code} {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GitHub API request failed for {path}: {exc.reason}") from exc
+
+def resolve_workflow_identifier(repo_full_name: str, workflow_name: str) -> str:
+    workflows = github_api_request(repo_full_name, "/actions/workflows")
+    if not workflows or "workflows" not in workflows:
+        raise RuntimeError("No workflows returned by GitHub API.")
+
+    candidates = [workflow_name, "github-ci.yml"]
+    for candidate in candidates:
+        for workflow in workflows["workflows"]:
+            workflow_file = str(workflow.get("path", "")).split("/")[-1]
+            workflow_id = str(workflow.get("id", ""))
+            workflow_display_name = str(workflow.get("name", ""))
+            if candidate == workflow_id or candidate == workflow_file or candidate == workflow_display_name:
+                return workflow_id
+
+    raise RuntimeError(f"Could not resolve workflow identifier for {workflow_name}.")
+
+def trigger_target_ci_workflow(repo_full_name: str, branch_name: str, workflow_name: str) -> str:
+    gh_token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("ORCHESTRATOR_PAT")
     if not gh_token:
         raise RuntimeError("Missing GH_TOKEN, GITHUB_TOKEN, or ORCHESTRATOR_PAT for workflow dispatch.")
 
@@ -239,7 +428,7 @@ def trigger_target_ci_workflow(repo_full_name: str, branch_name: str, workflow_n
             with urllib.request.urlopen(request, timeout=30) as response:
                 if response.status in (200, 201, 204):
                     print(f"[+] Triggered GitHub Actions workflow: {workflow_identifier}")
-                    return
+                    return workflow_identifier
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="ignore")
             last_error = RuntimeError(f"Workflow dispatch failed for {workflow_identifier}: HTTP {exc.code} {body}")
@@ -248,6 +437,54 @@ def trigger_target_ci_workflow(repo_full_name: str, branch_name: str, workflow_n
 
     if last_error:
         raise last_error
+    raise RuntimeError("Workflow dispatch did not complete for any workflow identifier.")
+
+def wait_for_workflow_run(
+    repo_full_name: str,
+    workflow_identifier: str,
+    branch_name: str,
+    not_before: datetime | None = None,
+    timeout_seconds: int = 1800,
+    poll_interval_seconds: int = 15,
+) -> dict:
+    workflow_id = resolve_workflow_identifier(repo_full_name, workflow_identifier)
+    deadline = time.time() + timeout_seconds
+
+    while time.time() < deadline:
+        runs = github_api_request(
+            repo_full_name,
+            f"/actions/workflows/{workflow_id}/runs?branch={urllib.parse.quote(branch_name, safe='')}&event=workflow_dispatch&per_page=1",
+        )
+        workflow_runs = (runs or {}).get("workflow_runs", [])
+        if workflow_runs:
+            run = workflow_runs[0]
+            created_at = run.get("created_at")
+            if not_before and created_at:
+                created_at_dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+                if created_at_dt <= not_before:
+                    time.sleep(poll_interval_seconds)
+                    continue
+
+            if run.get("status") == "completed":
+                return run
+
+            run_id = run.get("id")
+            if run_id:
+                detailed_run = github_api_request(repo_full_name, f"/actions/runs/{run_id}")
+                if detailed_run and detailed_run.get("status") == "completed":
+                    created_at = detailed_run.get("created_at")
+                    if not_before and created_at:
+                        created_at_dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+                        if created_at_dt <= not_before:
+                            time.sleep(poll_interval_seconds)
+                            continue
+                    return detailed_run
+
+        time.sleep(poll_interval_seconds)
+
+    raise TimeoutError(
+        f"Timed out waiting for workflow run {workflow_identifier} on branch {branch_name}."
+    )
 
 def verify_target_build_docker(target_dir):
     """
@@ -280,39 +517,24 @@ def verify_target_build_docker(target_dir):
         combined_logs = f"STDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}"
         return False, combined_logs
 
-def run_pipeline_orchestrator():
+def run_pipeline_orchestrator(args: argparse.Namespace):
     print(f"\n[>>>] STAGE 1: HARDCODED CONTEXT EXTRACTION [<<<]")
     metrics = OrchestratorMetrics()
     metrics_latest_json_path = "./reports/orchestrator_metrics_latest.json"
     metrics_history_json_path = "./reports/orchestrator_metrics_history.json"
     
     # --- LOCAL CONFIGURATION ---
-    TARGET_DIR = "./WebGoat"
-    TARGET_CODE_FILE = "./WebGoat/src/main/java/org/owasp/webgoat/lessons/sqlinjection/introduction/SqlInjectionLesson8.java"
-    TARGET_LANGUAGE = "Java / Spring Boot"
-    TARGET_REPO_NAME = "iTzHuGo/WebGoat"
+    TARGET_CODE_FILE = args.target_file
+    TARGET_LANGUAGE = args.target_language
+    TARGET_REPO_NAME = args.target_repo_name
+    TARGET_REPO_URL = args.target_repo_url
     TARGET_BRANCH_NAME = None
     TARGET_CI_WORKFLOW = "GitHub Actions Pipeline"
+    TARGET_DIR = args.target_dir or resolve_repo_root_from_file(TARGET_CODE_FILE)
 
     # --- HARDCODED VULNERABILITY CONTEXT ---
-    # Change these variables to whatever vulnerability you want to test
-    cwe_id = "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
-    
-    source_context = """
-    // Example vulnerable JavaScript/TypeScript logic from Juice Shop
-    app.post('/api/login', (req, res) => {
-        const username = req.body.email || '';
-        const password = req.body.password || '';
-        
-        // VULNERABLE LOGIC: String concatenation directly into the query
-        const query = "SELECT * FROM Users WHERE email = '" + username + "' AND password = '" + password + "'";
-        
-        db.sequelize.query(query, { type: sequelize.QueryTypes.SELECT })
-          .then(user => {
-              res.json({ user: user });
-          });
-    });
-    """
+    cwe_id = args.cwe_id
+    source_context = load_source_context(args.source_context_file)
     
     print(f"[+] Loaded Hardcoded Vulnerability: {cwe_id}")
     TARGET_BRANCH_NAME = extract_cwe_branch_name(cwe_id)
@@ -320,7 +542,7 @@ def run_pipeline_orchestrator():
     metrics.target_repo_name = TARGET_REPO_NAME
     metrics.ci_workflow_name = TARGET_CI_WORKFLOW
     
-    retries = 5
+    retries = args.retries
     try:
         for attempt in range(1, retries + 1):
             print(f"\n--- Code Mutation Loop: Execution Iteration {attempt}/{retries} ---")
@@ -346,32 +568,40 @@ def run_pipeline_orchestrator():
             build_success, build_log = verify_target_build_docker(TARGET_DIR)  
             build_seconds = time.perf_counter() - build_start
             metrics.record_attempt(attempt, ai_seconds, build_seconds, build_success)
-                
+            
             if build_success:
                 print("\n[+] Success: Code compiles cleanly with the injected mutation.")
                 metrics.completed_attempt = attempt
                 metrics.termination_reason = "build_success"
-                push_mutation_to_target_repo(TARGET_DIR, TARGET_CODE_FILE, TARGET_BRANCH_NAME)
+                push_mutation_to_target_repo(
+                    TARGET_DIR,
+                    TARGET_CODE_FILE,
+                    TARGET_BRANCH_NAME,
+                    TARGET_REPO_URL,
+                )
                 metrics.pushed_to_target_repo = True
-                trigger_target_ci_workflow(TARGET_REPO_NAME, TARGET_BRANCH_NAME, TARGET_CI_WORKFLOW)
+                workflow_dispatched_at = datetime.now(timezone.utc)
+                workflow_identifier = trigger_target_ci_workflow(
+                    TARGET_REPO_NAME, TARGET_BRANCH_NAME, TARGET_CI_WORKFLOW
+                )
                 metrics.ci_workflow_triggered = True
                 print("\n[!] The file has been overwritten on your PC. You can now inspect it, test it locally, or git push it to your CI pipeline.")
                 break
             else:
                 print(f"[!] Compilation Error Encountered!")
                 print(f"[-] --- MAVEN COMPILER LOGS ---")
-                
-                # Print the last 1500 characters to the console so you can see it 
+
+                # Print the last 1500 characters to the console so you can see it
                 # (but we pass the full log to the LLM)
                 console_log = build_log if len(build_log) < 1500 else "... [TRUNCATED] ...\n" + build_log[-1500:]
                 print(console_log)
                 print(f"-------------------------------\n")
-                
+
                 if attempt == retries:
                     print("[!] Threshold reached. Injection pipeline terminating with errors.")
                     metrics.termination_reason = "max_retries_reached"
                     raise SystemExit(1)
-                    
+
                 # Pass the FULL combined log back to the AI for the next iteration
                 source_context += f"\n\n--- PREVIOUS FIX ATTEMPT COMPILER FAILURE LOGS ---\n{build_log}"
     finally:
@@ -381,4 +611,4 @@ def run_pipeline_orchestrator():
         print(f"[*] Metrics history written to: {os.path.abspath(metrics_history_json_path)}")
 
 if __name__ == "__main__":
-    run_pipeline_orchestrator()
+    run_pipeline_orchestrator(parse_args())
