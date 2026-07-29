@@ -591,9 +591,8 @@ def run_pipeline_orchestrator(args: argparse.Namespace):
                 print(f"[!] Compilation Error Encountered!")
                 print(f"[-] --- MAVEN COMPILER LOGS ---")
 
-                # Print the last 1500 characters to the console so you can see it
-                # (but we pass the full log to the LLM)
-                console_log = build_log if len(build_log) < 1500 else "... [TRUNCATED] ...\n" + build_log[-1500:]
+                # Print the last 2000 characters to the console so you can see it
+                console_log = build_log if len(build_log) < 1500 else "... [TRUNCATED] ...\n" + build_log[-2000:]
                 print(console_log)
                 print(f"-------------------------------\n")
 
@@ -603,7 +602,7 @@ def run_pipeline_orchestrator(args: argparse.Namespace):
                     raise SystemExit(1)
 
                 # Pass the FULL combined log back to the AI for the next iteration
-                source_context += f"\n\n--- PREVIOUS FIX ATTEMPT COMPILER FAILURE LOGS ---\n{build_log}"
+                source_context += f"\n\n--- PREVIOUS FIX ATTEMPT COMPILER FAILURE LOGS ---\n{build_log[-2000:]}"
     finally:
         metrics.print_summary()
         metrics.write_json(metrics_latest_json_path, metrics_history_json_path)
