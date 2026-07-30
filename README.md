@@ -50,3 +50,12 @@ Run it with:
 ```bash
 bash run_orchestrators_parallel.sh -f jobs.txt -j 2
 ```
+
+
+## Normalise Run Data
+
+After running the orchestrator, you can normalise the scanner results into a consistent format using `normalize_scanner_results.py`. This script takes the directory containing the raw results and an output directory for the normalised data.
+
+```powershell
+python .\normalize_scanner_results.py --results-dir .\results --output-dir .\results\normalized
+```
