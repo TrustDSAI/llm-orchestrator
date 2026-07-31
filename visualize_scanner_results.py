@@ -351,17 +351,17 @@ def svg_stacked_cwe_chart(
 
         svg_parts.append(
             f'<rect x="{x:.2f}" y="{bottom - sast_height:.2f}" width="{bar_width:.2f}" height="{sast_height:.2f}" '
-            f'rx="8" class="bar" style="fill:#2a9d8f;"><title>SAST CWE hits: {sast_value:.0f}</title></rect>'
+            f'rx="8" class="bar" style="fill:#2a9d8f;"><title>Semgrep CWE hits: {sast_value:.0f}</title></rect>'
         )
         svg_parts.append(
             f'<rect x="{x:.2f}" y="{bottom - total_height:.2f}" width="{bar_width:.2f}" height="{sarif_height:.2f}" '
-            f'rx="8" class="bar" style="fill:#e76f51; opacity:0.88;"><title>SARIF CWE hits: {sarif_value:.0f}</title></rect>'
+            f'rx="8" class="bar" style="fill:#e76f51; opacity:0.88;"><title>CodeQL CWE hits: {sarif_value:.0f}</title></rect>'
         )
 
     svg_parts.append('<rect x="920" y="48" width="14" height="14" rx="3" style="fill:#2a9d8f;" />')
-    svg_parts.append('<text x="942" y="59" class="legend-label">SAST CWE hits</text>')
+    svg_parts.append('<text x="942" y="59" class="legend-label">Semgrep CWE hits</text>')
     svg_parts.append('<rect x="920" y="70" width="14" height="14" rx="3" style="fill:#e76f51;" />')
-    svg_parts.append('<text x="942" y="81" class="legend-label">SARIF CWE hits</text>')
+    svg_parts.append('<text x="942" y="81" class="legend-label">CodeQL CWE hits</text>')
     svg_parts.append("</svg>")
     return "".join(svg_parts)
 
@@ -518,10 +518,10 @@ def build_html_report(runs: list[RunRow], summary: list[SummaryRow], history: li
                 "Scenario",
                 "Attempt",
                 "Expected CWE",
-                "SAST",
-                "SARIF",
-                "SAST CWE Hits",
-                "SARIF CWE Hits",
+                "Semgrep",
+                "CodeQL",
+                "Semgrep CWE Hits",
+                "CodeQL CWE Hits",
             ],
             [
                 [
