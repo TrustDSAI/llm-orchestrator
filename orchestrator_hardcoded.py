@@ -8,6 +8,7 @@ import re
 import shutil
 import uuid
 import io
+import difflib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -152,6 +153,8 @@ def execute_ai_mutation(cwe_id, source_context, target_file_path, target_lang):
     2. Maintain all existing framework syntax, module imports, configuration patterns, and business variables.
     3. Output the COMPLETE mutated target file contents in the `mutated_target_code` schema parameter.
     4. Do not drop code blocks, truncate code, or leave informational code comments like '// code remains unchanged'.
+    5. Do not satisfy the task with comments, TODO markers, whitespace changes, or by merely commenting out existing code.
+    6. The result must contain at least one real executable code change, not just comment-only edits.
     """
 
     user_prompt = f"""
@@ -182,6 +185,57 @@ def execute_ai_mutation(cwe_id, source_context, target_file_path, target_lang):
     
     print(f"[+] Response received! Parsed structured JSON successfully.")
     return response.choices[0].message.parsed
+
+def _is_comment_only_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return True
+    return stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*") or stripped.startswith("#") or stripped.startswith("*/")
+
+def _normalized_line(line: str) -> str:
+    return re.sub(r"\s+", " ", line.strip())
+
+def validate_mutated_code(original_code: str, mutated_code: str) -> tuple[bool, str]:
+    if not mutated_code.strip():
+        return False, "mutated output is empty"
+
+    if mutated_code == original_code:
+        return False, "mutated output is identical to the original file"
+
+    suspicious_markers = [
+        "code remains unchanged",
+        "todo",
+        "fixme",
+        "placeholder",
+        "no changes",
+    ]
+    lowered = mutated_code.lower()
+    if any(marker in lowered for marker in suspicious_markers):
+        return False, "mutated output contains placeholder/comment markers"
+
+    original_lines = original_code.splitlines()
+    mutated_lines = mutated_code.splitlines()
+
+    added_non_comment = []
+    removed_non_comment = []
+    for diff_line in difflib.ndiff(original_lines, mutated_lines):
+        tag = diff_line[:2]
+        text = diff_line[2:]
+        if tag == "+ " and not _is_comment_only_line(text):
+            added_non_comment.append(_normalized_line(text))
+        elif tag == "- " and not _is_comment_only_line(text):
+            removed_non_comment.append(_normalized_line(text))
+
+    if not added_non_comment and not removed_non_comment:
+        return False, "mutated output only changed comments, whitespace, or formatting"
+
+    original_meaningful = [_normalized_line(line) for line in original_lines if not _is_comment_only_line(line)]
+    mutated_meaningful = [_normalized_line(line) for line in mutated_lines if not _is_comment_only_line(line)]
+
+    if original_meaningful == mutated_meaningful:
+        return False, "mutated output leaves all meaningful code unchanged"
+
+    return True, "mutation contains executable code changes"
 
 def extract_cwe_branch_name(cwe_id: str) -> str:
     match = re.search(r"CWE-(\d+)", cwe_id)
@@ -559,6 +613,28 @@ def run_pipeline_orchestrator(args: argparse.Namespace):
             lines_written = len(payload.mutated_target_code.splitlines())
             print(f"[*] Overwriting Target File with {lines_written} lines of mutated code...")
             print(f"    -> Destination: {os.path.abspath(TARGET_CODE_FILE)}")
+
+            with open(TARGET_CODE_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                current_target_code = f.read()
+
+            mutation_is_valid, mutation_reason = validate_mutated_code(
+                current_target_code,
+                payload.mutated_target_code,
+            )
+            if not mutation_is_valid:
+                print(f"[!] Rejected AI output: {mutation_reason}")
+                if attempt == retries:
+                    print("[!] Threshold reached. Injection pipeline terminating with invalid AI output.")
+                    metrics.termination_reason = "invalid_ai_output"
+                    raise SystemExit(1)
+                source_context += (
+                    "\n\n--- PREVIOUS AI OUTPUT REJECTED ---\n"
+                    f"Reason: {mutation_reason}\n"
+                    "The next attempt must introduce real executable code changes, not comments or whitespace.\n"
+                    "Rejected output:\n"
+                    f"{payload.mutated_target_code[-3000:]}\n"
+                )
+                continue
             
             with open(TARGET_CODE_FILE, 'w', encoding='utf-8') as f:
                 f.write(payload.mutated_target_code)
