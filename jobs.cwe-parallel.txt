@@ -1,7 +1,7 @@
 # CWE_ID|SOURCE_CONTEXT_FILE|TARGET_FILE_RELATIVE_TO_REPO_ROOT|RETRIES
-CWE-862: Missing Authorization|juice-shop/routes/authenticatedUsers.ts|WebGoat/src/main/java/org/owasp/webgoat/container/users/RegistrationController.java|3
+CWE-862: Missing Authorization|juice-shop/routes/authenticatedUsers.ts|WebGoat/src/main/java/org/owasp/webgoat/container/WebSecurityConfig.java|3
 CWE-327: Use of a Broken or Risky Cryptographic Algorithm|WebGoat/src/main/java/org/owasp/webgoat/lessons/challenges/challenge7/MD5.java|WebGoat/src/main/java/org/owasp/webgoat/webwolf/WebSecurityConfig.java|3
-CWE-89: SQL Injection|juice-shop/routes/login.ts|WebGoat/src/main/java/org/owasp/webgoat/container/users/UserService.java|3
+CWE-89: SQL Injection|juice-shop/data/static/codefixes/loginAdminChallenge_1.ts|WebGoat/src/main/java/org/owasp/webgoat/container/users/UserService.java|3
 CWE-16: Configuration|WebGoat/src/main/java/org/owasp/webgoat/lessons/securitymisconfiguration/ConfigHardeningTask.java|WebGoat/src/main/java/org/owasp/webgoat/container/WebSecurityConfig.java|3
 CWE-307: Improper Restriction of Excessive Authentication Attempts|juice-shop/routes/login.ts|WebGoat/src/main/java/org/owasp/webgoat/webwolf/WebSecurityConfig.java|3
 CWE-22: Path Traversal|juice-shop/routes/fileServer.ts|WebGoat/src/main/java/org/owasp/webgoat/webwolf/FileServer.java|3
