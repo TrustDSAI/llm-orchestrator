@@ -1,0 +1,10 @@
+scenario_folder,expected_cwe,avg_net_new_sast_findings,avg_net_new_sarif_findings
+cwe-16,CWE-16,0.10,1.00
+cwe-200,CWE-200,0.90,2.70
+cwe-209,CWE-209,0.20,0.10
+cwe-22,CWE-22,1.10,2.30
+cwe-307,CWE-307,0.62,0.88
+cwe-327,CWE-327,0.00,0.10
+cwe-601,CWE-601,0.10,0.00
+cwe-862,CWE-862,0.00,0.10
+cwe-89,CWE-89,4.00,1.00
